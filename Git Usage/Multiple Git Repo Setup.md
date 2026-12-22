@@ -2,8 +2,21 @@
 on GitLab, GitHub, and Radicle.
 Radicle is a P2P git syncer.
 
-If using Radicle, ensure that radicle-node is running and that you have initialised your identity using `rad auth`.
-`rad self`
+### Install the packages you want
+sudo pacman -S glab github-cli radicle
+
+### Initialise each git service
+#### GitLab
+glab auth login   # choose gitlab.com, SSH protocol
+
+#### GitHub
+gh auth login     # choose GitHub.com, SSH protocol
+
+#### Radicle
+Initialise your identity with `rad auth`. 
+This should also launch radicle-node.
+Then run `rad self` to get identity & node details. 
+
 
 ### Code (for fish)
 
