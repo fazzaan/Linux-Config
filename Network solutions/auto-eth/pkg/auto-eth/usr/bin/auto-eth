@@ -183,7 +183,7 @@ def ensure_nsswitch_files_first(enable=True):
 def set_internet_sharing(enable, eth_iface, wifi_iface):
     """
     Faster machine acts as a transparent router for the slower peer over Direct Cable.
-    Uses nftables (works alongside UFW and OpenSnitch) and leaves Direct Cable untouched.
+    Uses nftables with a software flowtable (conntrack bypass) and TCP MSS clamping.
     """
     if not enable:
         subprocess.run(["nft", "delete", "table", "ip", "auto_eth_nat"],
@@ -200,11 +200,19 @@ def set_internet_sharing(enable, eth_iface, wifi_iface):
     except OSError:
         pass
 
-    # 2. Idempotent nftables table for NAT + forwarding strictly between eth_iface <-> wifi_iface
+    # 2. Idempotent nftables table:
+    #    - flowtable f: offloads established TCP/UDP flows to bypass full conntrack/routing
+    #    - tcp option maxseg size set rt mtu: prevents asymmetric MTU/MSS stalls
     nft_script = f"""
     table ip auto_eth_nat {{
+        flowtable f {{
+            hook ingress priority 0;
+            devices = {{ "{eth_iface}", "{wifi_iface}" }};
+        }}
         chain forward {{
             type filter hook forward priority filter - 1; policy accept;
+            ip protocol {{ tcp, udp }} flow add @f
+            tcp flags syn tcp option maxseg size set rt mtu
             iifname "{eth_iface}" oifname "{wifi_iface}" accept
             iifname "{wifi_iface}" oifname "{eth_iface}" ct state established,related accept
         }}

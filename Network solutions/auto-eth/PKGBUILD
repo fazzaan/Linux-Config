@@ -1,6 +1,6 @@
 pkgname=auto-eth
 pkgver=0.1.1
-pkgrel=11
+pkgrel=12
 pkgdesc="Zero-config Ethernet manager with DHCP, link-local fallback, and capability-aware internet sharing"
 arch=('any')
 license=('MIT')
