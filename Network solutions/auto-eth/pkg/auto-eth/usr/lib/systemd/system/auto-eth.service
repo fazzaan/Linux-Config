@@ -1,0 +1,16 @@
+[Unit]
+Description=auto-eth zero-config Ethernet manager daemon
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+NotifyAccess=main
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/auto-eth --watch
+ExecStopPost=/usr/bin/auto-eth-firewall --cleanup
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

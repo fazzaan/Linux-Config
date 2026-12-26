@@ -1,0 +1,30 @@
+pkgname=auto-eth
+pkgver=0.1.1
+pkgrel=11
+pkgdesc="Zero-config Ethernet manager with DHCP, link-local fallback, and capability-aware internet sharing"
+arch=('any')
+license=('MIT')
+depends=('python' 'networkmanager' 'iw' 'dnsmasq' 'iputils')
+optdepends=(
+    'ufw: automatic UFW firewall rules'
+    'firewalld: automatic firewalld zone rules'
+    'nftables: automatic isolated nftables rules'
+    'opensnitch: automatic OpenSnitch outbound rule and live drop-policy detection'
+)
+backup=('etc/auto-eth.toml')
+install=auto-eth.install
+
+package() {
+    install -Dm755 "$startdir/bin/auto-eth" "$pkgdir/usr/bin/auto-eth"
+    install -Dm755 "$startdir/bin/auto-eth-firewall" "$pkgdir/usr/bin/auto-eth-firewall"
+    install -Dm644 "$startdir/config/auto-eth.toml" "$pkgdir/etc/auto-eth.toml"
+    install -Dm644 "$startdir/init/systemd/auto-eth.service" "$pkgdir/usr/lib/systemd/system/auto-eth.service"
+    # Reference init files for non-systemd distros (OpenRC, runit, dinit, s6, sysvinit)
+    install -Dm755 "$startdir/init/openrc/auto-eth" "$pkgdir/usr/share/auto-eth/init/openrc/auto-eth"
+    install -Dm755 "$startdir/init/runit/run" "$pkgdir/usr/share/auto-eth/init/runit/run"
+    install -Dm644 "$startdir/init/dinit/auto-eth" "$pkgdir/usr/share/auto-eth/init/dinit/auto-eth"
+    install -Dm644 "$startdir/init/s6/auto-eth/type" "$pkgdir/usr/share/auto-eth/init/s6/auto-eth/type"
+    install -Dm755 "$startdir/init/s6/auto-eth/up" "$pkgdir/usr/share/auto-eth/init/s6/auto-eth/up"
+    install -Dm644 "$startdir/init/s6/auto-eth/dependencies.d/NetworkManager" "$pkgdir/usr/share/auto-eth/init/s6/auto-eth/dependencies.d/NetworkManager"
+    install -Dm755 "$startdir/init/sysvinit/auto-eth" "$pkgdir/usr/share/auto-eth/init/sysvinit/auto-eth"
+}

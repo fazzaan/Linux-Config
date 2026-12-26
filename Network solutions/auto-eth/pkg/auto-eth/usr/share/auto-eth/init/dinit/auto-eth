@@ -1,0 +1,4 @@
+type            = scripted
+command         = /usr/bin/auto-eth
+depends-on      = NetworkManager
+logfile         = /var/log/auto-eth.log

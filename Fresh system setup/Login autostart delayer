@@ -1,0 +1,126 @@
+#!/bin/sh
+# autostart-delay — stagger systemd-generated XDG autostart user units
+# Usage:
+# <unit> is systemd user unit name, found using:
+# systemctl --user list-units --type=service 'app-*@autostart.service' --no-legend
+#
+#   autostart-delay list
+#   autostart-delay set <unit> <seconds>
+#   autostart-delay remove <unit>
+#   autostart-delay remove-all
+#
+#   autostart-delay list
+#   autostart-delay set Nextcloud 5
+#   autostart-delay set opensnitch_ui 8
+#   autostart-delay set org.telegram.desktop 12
+#   autostart-delay remove Nextcloud
+#   autostart-delay remove-all
+
+set -eu
+
+USER_SYSTEMD="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+DROPIN_NAME="99-autostart-delay.conf"
+
+usage() {
+    cat <<EOF
+Usage:
+  $(basename "$0") list                    List autostart units and any active delay
+  $(basename "$0") set <unit> <seconds>    Add/update a startup delay (in seconds)
+  $(basename "$0") remove <unit>           Remove delay from a unit
+  $(basename "$0") remove-all              Remove delays from all autostart units
+
+Note: <unit> can be the full name (app-Nextcloud@autostart.service) or just the
+short name (Nextcloud).
+EOF
+    exit 1
+}
+
+normalize_unit() {
+    input="$1"
+    case "$input" in
+        app-*@autostart.service) printf '%s\n' "$input" ;;
+        *@autostart.service)     printf '%s\n' "$input" ;;
+        *)                       printf 'app-%s@autostart.service\n' "$input" ;;
+    esac
+}
+
+cmd="${1:-}"
+[ -z "$cmd" ] && usage
+
+case "$cmd" in
+    list)
+        units=$(systemctl --user list-units --all --type=service 'app-*@autostart.service' --no-legend --plain | awk '{print $1}')
+        if [ -z "$units" ]; then
+            echo "No app-*@autostart.service units found."
+            exit 0
+        fi
+        printf "%-50s %s\n" "UNIT" "DELAY"
+        printf "%-50s %s\n" "----" "-----"
+        for u in $units; do
+            conf="$USER_SYSTEMD/$u.d/$DROPIN_NAME"
+            if [ -f "$conf" ]; then
+                delay=$(sed -n 's/.*sleep \([0-9]*\).*/\1s/p' "$conf" | head -n1)
+                printf "%-50s %s\n" "$u" "${delay:-unknown}"
+            else
+                printf "%-50s %s\n" "$u" "-"
+            fi
+        done
+        ;;
+
+    set)
+        [ $# -ne 3 ] && usage
+        unit=$(normalize_unit "$2")
+        secs="$3"
+        case "$secs" in
+            ''|*[!0-9]*)
+                echo "Error: seconds must be a positive integer." >&2
+                exit 1
+                ;;
+        esac
+        dir="$USER_SYSTEMD/$unit.d"
+        mkdir -p "$dir"
+        cat > "$dir/$DROPIN_NAME" <<EOF
+[Service]
+ExecStartPre=/usr/bin/sleep $secs
+EOF
+        systemctl --user daemon-reload
+        echo "Set ${secs}s delay on $unit"
+        ;;
+
+    remove)
+        [ $# -ne 2 ] && usage
+        unit=$(normalize_unit "$2")
+        conf="$USER_SYSTEMD/$unit.d/$DROPIN_NAME"
+        if [ -f "$conf" ]; then
+            rm -f "$conf"
+            # Remove the .d directory only if it's now empty
+            rmdir "$USER_SYSTEMD/$unit.d" 2>/dev/null || true
+            systemctl --user daemon-reload
+            echo "Removed delay from $unit"
+        else
+            echo "No delay configured for $unit"
+        fi
+        ;;
+
+    remove-all)
+        found=0
+        for conf in "$USER_SYSTEMD"/app-*@autostart.service.d/"$DROPIN_NAME"; do
+            [ -f "$conf" ] || continue
+            found=1
+            dir=$(dirname "$conf")
+            rm -f "$conf"
+            rmdir "$dir" 2>/dev/null || true
+            echo "Removed $conf"
+        done
+        if [ "$found" -eq 1 ]; then
+            systemctl --user daemon-reload
+            echo "All autostart delays removed."
+        else
+            echo "No autostart delays found."
+        fi
+        ;;
+
+    *)
+        usage
+        ;;
+esac

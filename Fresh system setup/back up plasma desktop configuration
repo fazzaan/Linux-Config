@@ -1,0 +1,3 @@
+# back up plasma desktop configuration - copy this directory to other computer
+
+~/.config/plasma-org.kde.plasma.desktop-appletsrc{,.bak}

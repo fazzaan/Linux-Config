@@ -1,0 +1,95 @@
+How to merge divergent Git Branches
+
+Before picking merge vs. rebase, inspect the actual difference so you know what you're reconciling:
+
+```
+# 1. See commits unique to each side (left = GitHub/local, right = GitLab)
+git log --oneline --left-right --graph main...gitlab/main
+
+# 2. See which files actually differ between the two
+git diff --stat main...gitlab/main
+```
+
+Then reconcile (pick one)
+
+Option A — Merge (safest, preserves both histories as-is):
+
+`git pull --no-rebase gitlab main`
+
+If there are no conflicts, it creates one merge commit uniting both.
+If there are conflicts, Git will list the files—resolve them with meld / kompare / Kate, then git add . and git commit.
+
+Option B — One side is actually newer/complete and the other is just stale:
+
+If after checking git log you want to keep GitHub's exact state and overwrite GitLab:
+
+`git push --force-with-lease gitlab main`
+
+If you want to keep GitLab's exact state and overwrite GitHub:
+```
+git reset --hard gitlab/main
+git push --force-with-lease origin main
+```
+
+Once reconciled, run git push origin main — since your origin already has both GitLab and GitHub push URLs set, that single push will bring both remotes to the exact same commit.
+
+
+
+If you haven't already decided which side to keep between origin/main (GitHub) and gitlab/main (GitLab), run the quick check before pushing:
+
+`git log --oneline --left-right --graph main...gitlab/main`
+
+
+If GitLab is simply newer and you just want to keep GitLab's history:
+```
+git checkout -- .obsidian/workspace.json
+git pull --no-rebase gitlab main
+git push origin main
+```
+
+If you want to discard whatever diverged on GitHub and match GitLab 1:1:
+```
+git checkout -- .obsidian/workspace.json
+git reset --hard gitlab/main
+git push --force-with-lease origin main
+```
+
+You can unarchive (or archive) GitHub repos using the official CLI `gh`:
+`gh repo unarchive fazzaan/gitbook-farranddroid`
+
+If you don't have it installed/authenticated yet (for Arch):
+```
+sudo pacman -S --needed github-cli
+gh auth login
+```
+
+And if you want to unarchive multiple repos in one shot without touching the web UI:
+```
+for repo in repo1 repo2 repo3
+    gh repo unarchive "fazzaan/$repo"
+end
+```
+
+
+Once gitbook-farranddroid is unarchived, reset your local branch to match GitLab (your primary) and push to both remotes at once:
+```
+cd ~/Git/gitbook-farranddroid
+git checkout -- .obsidian/workspace.json
+git reset --hard gitlab/main
+git push --force-with-lease origin main
+```
+That brings GitHub straight up to date with GitLab in one go.
+
+
+Sometimes `stale info` happens because `--force-with-lease` compares GitHub against your local origin/main tracking ref, and right now origin/main is out of date relative to what GitHub actually has (or after the unarchive/reset).
+
+Just run git fetch origin first so Git updates its view of GitHub's main, then push:
+```
+git fetch origin
+git push --force-with-lease origin main
+```
+
+If it still complains about stale info (which can happen when origin has both GitLab and GitHub push URLs and the tracking ref only matches one of them), push directly to GitHub with --force once:
+`git push --force git@github.com:fazzaan/gitbook-farranddroid.git main`
+
+After that, both GitLab and GitHub will be on the same commit, and normal `git push origin main` will work cleanly.

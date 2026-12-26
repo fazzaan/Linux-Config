@@ -1,0 +1,44 @@
+post_install() {
+    IFACE=$(nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}')
+    if [ -n "$IFACE" ]; then
+        /usr/bin/auto-eth-firewall "$IFACE" 58427 || true
+    fi
+    systemctl daemon-reload 2>/dev/null || true
+    echo ">>> To start and enable auto-eth on boot:"
+    echo ">>>   sudo systemctl enable --now auto-eth.service"
+}
+
+post_upgrade() {
+    systemctl daemon-reload 2>/dev/null || true
+    if systemctl is-active --quiet auto-eth.service 2>/dev/null; then
+        echo ">>> Restarting auto-eth.service..."
+        systemctl restart auto-eth.service || true
+    fi
+    post_install
+}
+
+pre_remove() {
+    # 1. Stop and disable service if systemd is running
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now auto-eth.service 2>/dev/null || true
+    fi
+
+    # 2. Tear down firewall rules (OpenSnitch JSON, nftables, UFW, firewalld)
+    IFACE=$(nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}')
+    if [ -n "$IFACE" ] && [ -x /usr/bin/auto-eth-firewall ]; then
+        /usr/bin/auto-eth-firewall --cleanup "$IFACE" 58427 || true
+    fi
+
+    # 3. Remove NetworkManager profiles created by auto-eth
+    if command -v nmcli >/dev/null 2>&1; then
+        for con in "Ethernet (Auto)" "Direct Cable" "Sharing Internet"; do
+            nmcli con delete "$con" 2>/dev/null || true
+        done
+    fi
+}
+
+post_remove() {
+    rm -f /var/log/auto-eth.log /run/auto-eth-*.lock
+    systemctl daemon-reload 2>/dev/null || true
+    echo ">>> auto-eth removed and firewall/profile changes cleaned up."
+}

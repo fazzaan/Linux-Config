@@ -1,0 +1,127 @@
+Diagnosing and fixing slow bootup, login and shutdown
+
+Here is the complete summary of what worked on CachyOS on an old, low-end HP laptop, organized by stage, along with the exact commands used.
+
+1. What Worked (Fixes & Impact)
+
+    Missing default wallpaper package (No QSGTexture storm): Reinstalling the missing default Plasma wallpaper package and explicitly re-applying it eliminated the 12×12 missing-image icon in Overview and the 2-second No QSGTexture provided from updateSampledImage() spam in kwin_wayland. This was the main culprit behind the panel delay (login dropped from ~9s to ~4.3s).
+
+    Clocksource (hpet → tsc): Adding tsc=reliable to the kernel command line in sdboot forced the kernel off hpet and onto tsc (worth monitoring for clock drift over time).
+
+    Staggered autostart apps (autostart-delay CLI): Created a portable POSIX sh script (~/.local/bin/autostart-delay) that writes ExecStartPre=/usr/bin/sleep <N> drop-ins into ~/.config/systemd/user/<unit>.d/99-autostart-delay.conf, cleanly pushing Nextcloud, OpenSnitch, and Telegram past the initial login window.
+
+    PowerDevil ddcutil bypass: Setting POWERDEVIL_NO_DDCUTIL=1 via a systemd user drop-in on plasma-powerdevil.service and adding --disable-api under [libddcutil] in ~/.config/ddcutil/ddcutilrc cut the I2C probe delay during login.
+
+    Masking plasma-ksplash.service: Masked the systemd user unit so it stops starting explicitly (dbus-:1.2-org.kde.KSplash@0.service still gets D-Bus-activated and times out harmlessly at 60s, but doesn't block login).
+
+    Network & DNS cleanup (from initial list):
+
+        Disabled MulticastDNS=no in /etc/systemd/resolved.conf.d/no-mdns.conf to stop systemd-resolved and Avahi from colliding and renaming Aelaerion to Aelaerion-3.local.
+
+        Set Docker interfaces (docker*, br-*, veth*) as unmanaged in /etc/NetworkManager/conf.d/99-unmanaged-docker.conf.
+
+2. Diagnostic & Log-Scanning Commands
+
+Boot & Service Timing
+
+```
+# Overall boot breakdown and critical chain
+systemd-analyze time
+systemd-analyze critical-chain
+
+# User session service timings
+systemd-analyze --user blame | head -n 20
+systemd-analyze --user critical-chain plasma-plasmashell.service
+```
+
+Unfiltered Login Timeline (avoiding less skipping)
+
+```
+# Full user journal with monotonic timestamps, no pager
+journalctl --user -b 0 -o short-monotonic --no-pager
+
+# Filter to a specific monotonic second window (e.g., 21s to 36s)
+journalctl --user -b 0 -o short-monotonic --no-pager | awk '$2 >= 21 && $2 <= 36'
+
+# Filter by wall-clock window
+journalctl --user -b --since "18:33:35" --until "18:33:52" --no-pager
+
+# Single service logs
+journalctl --user -b -u plasma-powerdevil.service --no-pager
+journalctl --user -b -u plasma-plasmashell.service -o short-monotonic --no-pager
+```
+
+Isolating plasmashell & Wallpaper Issues
+
+```
+# Live debug output from plasmashell on a warm session
+QT_LOGGING_RULES="org.kde.plasma.*=true;kf.plasma.*=true" plasmashell --replace
+
+# Check KWin texture errors after opening Overview
+journalctl --user -b -u plasma-kwin_wayland.service -n 20 --no-pager | grep QSGTexture
+
+# Inspect wallpaper config and installed stock wallpapers
+grep -n -A 5 "Wallpaper" ~/.config/plasma-org.kde.plasma.desktop-appletsrc
+ls -la /usr/share/wallpapers/
+```
+
+
+Clocksource & Kernel Parameters
+
+```
+# Check current and available clocksources
+cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+cat /sys/devices/system/clocksource/clocksource0/available_clocksource
+
+# Check kernel TSC messages and calibration
+sudo dmesg | grep -i tsc
+
+# Locate kernel parameters in sdboot configs
+grep -rn "amdgpu.tearfree\|mem_encrypt" /etc/ /boot/loader/entries/ 2>/dev/null
+```
+
+
+PowerDevil & KSplash Verification
+
+```
+# Confirm env var actually reached the running process
+tr '\0' '\n' < /proc/(pgrep -f org_kde_powerdevil)/environ | grep DDC
+
+# Check ksplash unit state
+systemctl --user status plasma-ksplash.service dbus-:1.2-org.kde.KSplash@0.service
+```
+
+
+3. Fix Commands Applied
+
+```
+# 1. Disable mDNS in systemd-resolved
+sudo mkdir -p /etc/systemd/resolved.conf.d
+printf "[Resolve]\nMulticastDNS=no\n" | sudo tee /etc/systemd/resolved.conf.d/no-mdns.conf
+sudo systemctl restart systemd-resolved avahi-daemon
+
+# 2. Ignore Docker bridges/veths in NetworkManager
+printf "[keyfile]\nunmanaged-devices=interface-name:docker*;interface-name:br-*;interface-name:veth*\n" | sudo tee /etc/NetworkManager/conf.d/99-unmanaged-docker.conf
+sudo systemctl reload NetworkManager
+
+# 3. Disable ddcutil in PowerDevil
+mkdir -p ~/.config/systemd/user/plasma-powerdevil.service.d
+printf "[Service]\nEnvironment=POWERDEVIL_NO_DDCUTIL=1\n" | tee ~/.config/systemd/user/plasma-powerdevil.service.d/no-ddcutil.conf
+mkdir -p ~/.config/ddcutil
+printf "[libddcutil]\noptions: --disable-api\n" | tee ~/.config/ddcutil/ddcutilrc
+systemctl --user daemon-reload && systemctl --user restart plasma-powerdevil.service
+
+# 4. Mask ksplash user unit
+systemctl --user mask plasma-ksplash.service
+
+# 5. Stagger autostart apps (using the portable POSIX sh script)
+autostart-delay list
+autostart-delay set Nextcloud 5
+autostart-delay set opensnitch_ui 8
+autostart-delay set org.telegram.desktop 12
+
+# 6. Regenerate systemd-boot entries after editing /etc/sdboot-manage.conf
+sudo sdboot-manage gen
+```
+
+
