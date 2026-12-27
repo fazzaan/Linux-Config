@@ -13,7 +13,7 @@
 # pacnic-sync 192.168.43.120 → uses whatever volatile hotspot IP you pass in.
 
 # ~/.config/fish/functions/panic-sync.fish
-function panic-sync --description "Rsync the current git repo root (including .git and uncommitted work) to HP"
+function panicsync --description "Rsync the current git repo root (including .git and uncommitted work) to HP"
     set -l REPO_ROOT (git rev-parse --show-toplevel 2>/dev/null)
     if test -z "$REPO_ROOT"
         echo "Error: not inside a git repository."
