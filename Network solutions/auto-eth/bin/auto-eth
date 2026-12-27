@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +25,8 @@ SHARE_CON = "Sharing Internet"
 
 def set_systemd_status(text):
     """Show a live one-line status message inside `systemctl status auto-eth.service`."""
+    if not os.environ.get("NOTIFY_SOCKET"):
+        return
     try:
         # systemd-notify sends this text to systemd over a Unix socket (no root tricks needed).
         # check=False means: don't crash if someone runs auto-eth manually in a terminal without systemd.
@@ -227,10 +230,11 @@ def set_internet_sharing(enable, eth_iface, wifi_iface):
     subprocess.run(["nft", "-f", "-"], input=nft_script, text=True, check=False)
 
 
-def set_peer_default_route(enable, eth_iface, peer_ip, metric=50):
+def set_peer_default_route(enable, eth_iface, peer_ip, local_ip=None, metric=50):
     """
     Slower machine adds a low-metric default route via the faster peer's cable IP
     so internet traffic flows over the Ethernet cable instead of its slower Wi-Fi.
+    Explicitly pins `src <local_ip>` so overlay/VPN IPs (e.g. ZeroTier) aren't chosen.
     """
     if not enable or not eth_iface or not peer_ip:
         # Remove our low-metric route if it exists (Wi-Fi takes back over instantly)
@@ -240,11 +244,10 @@ def set_peer_default_route(enable, eth_iface, peer_ip, metric=50):
         )
         return
 
-    # `replace` is idempotent: updates in place if already set, adds if missing
-    subprocess.run(
-        ["ip", "route", "replace", "default", "via", peer_ip, "dev", eth_iface, "metric", str(metric)],
-        check=False
-    )
+    cmd = ["ip", "route", "replace", "default", "via", peer_ip, "dev", eth_iface, "metric", str(metric)]
+    if local_ip:
+        cmd.extend(["src", local_ip])
+    subprocess.run(cmd, check=False)
 
 
 def load_config():
@@ -450,6 +453,7 @@ def peer_beacon_loop(cfg):
                 sock = None
                 bound_iface = None
             set_peer_default_route(False, iface, None)  # 1. Drop any peer default route
+            set_peer_dns(False, iface)                  # 1b. Drop peer DNS
             set_internet_sharing(False, iface, None)    # 2. Tear down NAT table
             update_etc_hosts()                          # 3. Remove managed /etc/hosts block
             ensure_nsswitch_files_first(False)          # 4. Restore original /etc/nsswitch.conf
@@ -520,10 +524,12 @@ def peer_beacon_loop(cfg):
         if local_inet and (not peer_inet or local_wifi > peer_wifi * 1.1):
             set_peer_default_route(False, iface, None)
             set_internet_sharing(True, iface, wifi_iface)
+            set_peer_dns(False, iface)
             role = "sharing"
         elif peer_inet and (not local_inet or peer_wifi > local_wifi * 1.1):
             set_internet_sharing(False, iface, None)
-            set_peer_default_route(True, iface, peer_ip, metric=50)
+            set_peer_default_route(True, iface, peer_ip, local_ip=local_ip, metric=50)
+            set_peer_dns(True, iface)
             role = f"via {peer_host}"
         else:
             role = "direct"
@@ -538,6 +544,84 @@ def peer_beacon_loop(cfg):
                 f"auto-eth: [beacon] local({local_ip}, inet={local_inet}, wifi={local_wifi:.0f} Mbps) "
                 f"<-> peer={peer_host}({peer_ip}, inet={peer_inet}, wifi={peer_wifi:.0f} Mbps) [{role}]"
             )
+
+RESOLV_FILE = "/etc/resolv.conf"
+RESOLV_BACKUP = "/var/lib/auto-eth/resolv.conf.orig"
+
+
+def _is_resolved_active():
+    """Return True if systemd-resolved is currently running and resolvectl exists."""
+    if not shutil.which("resolvectl"):
+        return False
+    res = subprocess.run(
+        ["systemctl", "is-active", "--quiet", "systemd-resolved"],
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def set_peer_dns(enable, eth_iface):
+    """
+    Ensure DNS works over the Direct Cable link when routing internet via a peer
+    (including when Wi-Fi is disabled or the peer has no Wi-Fi hardware).
+    - If systemd-resolved is active: uses `resolvectl` (no file edits).
+    - Otherwise: backs up /etc/resolv.conf once and writes public resolvers.
+    """
+    if not enable:
+        # 1. Revert systemd-resolved settings if active
+        if eth_iface and _is_resolved_active():
+            subprocess.run(
+                ["resolvectl", "revert", eth_iface],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        # 2. Restore /etc/resolv.conf if we backed it up
+        if os.path.exists(RESOLV_BACKUP):
+            try:
+                shutil.copy2(RESOLV_BACKUP, RESOLV_FILE)
+                os.remove(RESOLV_BACKUP)
+            except OSError as e:
+                print(f"auto-eth: [warn] could not restore {RESOLV_FILE}: {e}", file=sys.stderr)
+        return
+
+    if not eth_iface:
+        return
+
+    if _is_resolved_active():
+        subprocess.run(
+            ["resolvectl", "dns", eth_iface, "1.1.1.1", "9.9.9.9"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        subprocess.run(
+            ["resolvectl", "domain", eth_iface, "~."],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        subprocess.run(
+            ["resolvectl", "default-route", eth_iface, "yes"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        return
+
+    # Fallback for NetworkManager-direct / non-resolved systems
+    try:
+        if not os.path.exists(RESOLV_BACKUP):
+            os.makedirs(os.path.dirname(RESOLV_BACKUP), exist_ok=True)
+            shutil.copy2(RESOLV_FILE, RESOLV_BACKUP)
+        desired = (
+            "# --- auto-eth managed (do not edit) ---\n"
+            "nameserver 1.1.1.1\n"
+            "nameserver 9.9.9.9\n"
+            "# --- end auto-eth managed ---\n"
+        )
+        with open(RESOLV_FILE, "r", encoding="utf-8") as f:
+            current = f.read()
+        if current != desired:
+            tmp_path = f"{RESOLV_FILE}.auto-eth.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(desired)
+            os.replace(tmp_path, RESOLV_FILE)
+    except OSError as e:
+        print(f"auto-eth: [warn] could not update {RESOLV_FILE}: {e}", file=sys.stderr)
+
 
 def watch_loop(cfg):
     # 1. Start persistent peer beacon thread
@@ -561,14 +645,57 @@ def watch_loop(cfg):
             last_carrier[iface] = carrier
         time.sleep(1.0)
 
+
+def cleanup_all(iface=None, port=58427):
+    """
+    Revert all runtime changes made by auto-eth, then invoke auto-eth-firewall --cleanup
+    for firewall-specific rules. Safe to run even if no cable/interface is present.
+    """
+    eth_iface = iface or get_first_eth_iface()
+    set_peer_default_route(False, eth_iface, None)
+    set_peer_dns(False, eth_iface)
+    set_internet_sharing(False, eth_iface, None)
+    update_etc_hosts()
+    ensure_nsswitch_files_first(False)
+
+    fw_bin = shutil.which("auto-eth-firewall")
+    if not fw_bin:
+        local_fw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto-eth-firewall")
+        if os.path.isfile(local_fw) and os.access(local_fw, os.X_OK):
+            fw_bin = local_fw
+    if fw_bin:
+        cmd = [fw_bin, "--cleanup"]
+        if eth_iface:
+            cmd.extend([eth_iface, str(port)])
+        res = run(cmd)
+        if res.stdout.strip():
+            print(res.stdout.strip())
+        if res.stderr.strip():
+            print(res.stderr.strip(), file=sys.stderr)
+    set_systemd_status("Stopped")
+
+
+def _handle_stop(signum, frame):
+    """Update systemd status and exit cleanly on SIGTERM / SIGINT."""
+    set_systemd_status("Stopped")
+    raise SystemExit(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Auto-configure Ethernet (DHCP / link-local / capability-aware sharing)")
     parser.add_argument("--iface", help="Ethernet interface name (auto-detected if omitted)")
     parser.add_argument("--watch", action="store_true", help="Run as a daemon watching `nmcli dev monitor`")
+    parser.add_argument("--cleanup", action="store_true", help="Revert all auto-eth changes and clean up firewall rules")
     args = parser.parse_args()
 
     cfg = load_config()
+    if args.cleanup:
+        cleanup_all(args.iface, cfg["peer_port"])
+        return 0
+
     if args.watch:
+        signal.signal(signal.SIGTERM, _handle_stop)
+        signal.signal(signal.SIGINT, _handle_stop)
         watch_loop(cfg)
         return 0
 

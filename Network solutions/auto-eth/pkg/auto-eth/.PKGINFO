@@ -3,12 +3,12 @@
 pkgname = auto-eth
 pkgbase = auto-eth
 xdata = pkgtype=pkg
-pkgver = 0.1.1-12
+pkgver = 0.1.2-5
 pkgdesc = Zero-config Ethernet manager with DHCP, link-local fallback, and capability-aware internet sharing
 url = 
-builddate = 1798308220
+builddate = 1798368152
 packager = Unknown Packager
-size = 29782
+size = 34204
 arch = any
 license = MIT
 backup = etc/auto-eth.toml

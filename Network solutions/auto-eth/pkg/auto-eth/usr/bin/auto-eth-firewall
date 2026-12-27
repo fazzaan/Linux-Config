@@ -2,7 +2,7 @@
 # auto-eth-firewall: Idempotent layered firewall setup & cleanup for auto-eth.
 # Usage:
 #   sudo /usr/bin/auto-eth-firewall <ethernet-iface> [peer-udp-port]
-#   sudo /usr/bin/auto-eth-firewall --cleanup <ethernet-iface> [peer-udp-port]
+#   sudo /usr/bin/auto-eth-firewall --cleanup [ethernet-iface] [peer-udp-port]
 
 set -eu
 
@@ -15,7 +15,13 @@ fi
 IFACE="${1:-}"
 PORT="${2:-58427}"
 
-if [ -z "$IFACE" ]; then
+if [ "$MODE" = "cleanup" ] && [ -z "$IFACE" ]; then
+    if command -v nmcli >/dev/null 2>&1; then
+        IFACE=$(nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}' || true)
+    fi
+fi
+
+if [ "$MODE" = "apply" ] && [ -z "$IFACE" ]; then
     echo "Usage: $0 [--cleanup] <ethernet-iface> [peer-udp-port]" >&2
     exit 1
 fi
@@ -23,17 +29,20 @@ fi
 OS_RULE="/etc/opensnitchd/rules/90-auto-eth.json"
 
 if [ "$MODE" = "cleanup" ]; then
-    echo "auto-eth-firewall: cleaning up rules for '$IFACE' (port $PORT)..."
+    echo "auto-eth-firewall: cleaning up firewall rules (iface='${IFACE:-none}', port=$PORT)..."
 
-    # Remove OpenSnitch outbound rule we created
+    # 1. Remove OpenSnitch outbound rule we created
     rm -f "$OS_RULE"
 
-    # Remove isolated nftables table if present
+    # 2. Remove isolated nftables table if present
     if command -v nft >/dev/null 2>&1; then
         nft delete table inet auto_eth 2>/dev/null || true
+    fi
 
-        # Remove any live rules we inserted into OpenSnitch's filter_input chain
-        if nft list chain inet opensnitch filter_input >/dev/null 2>&1; then
+    # 3. Per-interface firewall cleanup
+    if [ -n "$IFACE" ]; then
+        # Remove live rules we inserted into OpenSnitch's filter_input chain
+        if command -v nft >/dev/null 2>&1 && nft list chain inet opensnitch filter_input >/dev/null 2>&1; then
             nft -a list chain inet opensnitch filter_input 2>/dev/null \
                 | grep "iifname \"$IFACE\"" \
                 | grep -E "53|$PORT" \
@@ -42,39 +51,25 @@ if [ "$MODE" = "cleanup" ]; then
                     nft delete rule inet opensnitch filter_input handle "$h" 2>/dev/null || true
                 done
         fi
+
+        # Remove UFW rules if UFW is active
+        if systemctl is-active --quiet ufw 2>/dev/null && command -v ufw >/dev/null 2>&1; then
+            ufw delete allow in on "$IFACE" to any port 67 proto udp 2>/dev/null || true
+            ufw delete allow in on "$IFACE" to any port 68 proto udp 2>/dev/null || true
+            ufw delete allow in on "$IFACE" to any port 53 proto udp 2>/dev/null || true
+            ufw delete allow in on "$IFACE" to any port 53 proto tcp 2>/dev/null || true
+            ufw delete allow in on "$IFACE" to any port 5353 proto udp 2>/dev/null || true
+            ufw delete allow in on "$IFACE" to any port "$PORT" proto udp 2>/dev/null || true
+        fi
+
+        # Remove firewalld zone assignment if firewalld is active
+        if systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
+            firewall-cmd --zone=trusted --remove-interface="$IFACE" --permanent 2>/dev/null || true
+            firewall-cmd --reload 2>/dev/null || true
+        fi
     fi
 
-    # Remove UFW rules if UFW is active
-    if systemctl is-active --quiet ufw 2>/dev/null && command -v ufw >/dev/null 2>&1; then
-        ufw delete allow in on "$IFACE" to any port 67 proto udp 2>/dev/null || true
-        ufw delete allow in on "$IFACE" to any port 68 proto udp 2>/dev/null || true
-        ufw delete allow in on "$IFACE" to any port 53 proto udp 2>/dev/null || true
-        ufw delete allow in on "$IFACE" to any port 53 proto tcp 2>/dev/null || true
-        ufw delete allow in on "$IFACE" to any port 5353 proto udp 2>/dev/null || true
-        ufw delete allow in on "$IFACE" to any port "$PORT" proto udp 2>/dev/null || true
-    fi
-
-    # Remove firewalld zone assignment if firewalld is active
-    if systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
-        firewall-cmd --zone=trusted --remove-interface="$IFACE" --permanent 2>/dev/null || true
-        firewall-cmd --reload 2>/dev/null || true
-    fi
-
-    # Remove managed /etc/hosts block
-    sed -i '/# --- auto-eth managed (do not edit) ---/,/# --- end auto-eth managed ---/d' /etc/hosts 2>/dev/null || true
-    sed -i '/# auto-eth-managed$/d' /etc/hosts 2>/dev/null || true
-
-    # Restore original /etc/nsswitch.conf hosts line if backed up
-    if [ -f /var/lib/auto-eth/nsswitch.hosts.orig ]; then
-        ORIG_LINE=$(cat /var/lib/auto-eth/nsswitch.hosts.orig)
-        sed -i "s|^hosts:.*|$ORIG_LINE|" /etc/nsswitch.conf 2>/dev/null || true
-        rm -f /var/lib/auto-eth/nsswitch.hosts.orig
-    fi
-
-    nft delete table ip auto_eth_nat 2>/dev/null || true
-    ip route del default metric 50 2>/dev/null || true
-
-    echo "auto-eth-firewall: cleanup complete."
+    echo "auto-eth-firewall: firewall cleanup complete."
     exit 0
 fi
 
@@ -118,7 +113,7 @@ EOF
     fi
 fi
 
-# 1. UFW (fast systemctl check instead of slow `ufw status` when inactive)
+# 1. UFW
 if systemctl is-active --quiet ufw 2>/dev/null && command -v ufw >/dev/null 2>&1; then
     UFW_STATUS=$(ufw status)
     echo "-> Active UFW detected; ensuring scoped rules on $IFACE..."
@@ -131,7 +126,7 @@ if systemctl is-active --quiet ufw 2>/dev/null && command -v ufw >/dev/null 2>&1
     exit 0
 fi
 
-# 2. firewalld (fast systemctl check)
+# 2. firewalld
 if systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
     if firewall-cmd --zone=trusted --query-interface="$IFACE" >/dev/null 2>&1; then
         echo "-> firewalld: $IFACE is already in trusted zone."
@@ -143,7 +138,7 @@ if systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd 
     exit 0
 fi
 
-# 3. Direct nftables (with live OpenSnitch inspection)
+# 3. Direct nftables
 if command -v nft >/dev/null 2>&1; then
     if nft list table inet opensnitch >/dev/null 2>&1; then
         CHAIN=$(nft list chain inet opensnitch filter_input 2>/dev/null || true)

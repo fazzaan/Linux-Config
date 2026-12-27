@@ -8,7 +8,7 @@ Type=simple
 NotifyAccess=main
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/auto-eth --watch
-ExecStopPost=/usr/bin/auto-eth-firewall --cleanup
+ExecStopPost=/usr/bin/auto-eth --cleanup
 Restart=on-failure
 RestartSec=3
 

@@ -1,6 +1,14 @@
 pkgname=auto-eth
-pkgver=0.1.1
-pkgrel=12
+pkgver=0.1.2
+pkgrel=5
+# Changelog:
+# 0.1.2-5 - Remove duplicate & faulty systemd status update attempt
+# 0.1.2-4 - Clean up the cleanup code - move it from the firewall script to the main script
+# 0.1.2-3 - Fix DNS resolver by telling it which source to use: Add src <local_ip> to set_peer_default_route()
+# 0.1.2-2 - Make resolved enable its DNS scope
+# 0.1.2-1 - Add DNS solution via resolv.conf
+changelog=$pkgname.changelog
+
 pkgdesc="Zero-config Ethernet manager with DHCP, link-local fallback, and capability-aware internet sharing"
 arch=('any')
 license=('MIT')
