@@ -1,3 +1,5 @@
+### Version 0.1.2
+
 0.1.2-1 - Add DNS solution via /etc/resolv.conf
 
 0.1.2-2 - Make resolved enable its DNS scope
@@ -7,3 +9,8 @@
 0.1.2-4 - Clean up the cleanup code - move it from the firewall script to the main script
 
 0.1.2-5 - Remove duplicate & faulty systemd status update attempt
+
+### Version 0.1.3
+
+0.1.3-1 - Only call nmcli con mod if the profile doesn't exist
+          Move internet sharing to opt-in flag --share-internet

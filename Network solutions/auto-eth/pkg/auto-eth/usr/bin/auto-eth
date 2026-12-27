@@ -345,8 +345,11 @@ def con_exists(name):
     return name in out.splitlines()
 
 
-def ensure_profile(name, iface, extra_args):
+def ensure_profile(name, iface, extra_args, force_update=False):
+    """Create a NetworkManager profile only if missing (avoids unnecessary con mod churn)."""
     if con_exists(name):
+        if not force_update:
+            return
         cmd = ["nmcli", "con", "mod", name, "ifname", iface, *extra_args]
     else:
         cmd = ["nmcli", "con", "add", "type", "ethernet", "ifname", iface, "con-name", name, *extra_args]
@@ -381,6 +384,56 @@ def wait_for_ip(iface, timeout=8.0):
     return None
 
 
+def get_active_con_on(iface):
+    """Return the active NetworkManager connection name on `iface`, or None."""
+    out = run(["nmcli", "-t", "-f", "NAME,DEVICE", "con", "show", "--active"]).stdout
+    for line in out.splitlines():
+        parts = line.split(":")
+        if len(parts) == 2 and parts[1] == iface:
+            return parts[0]
+    return None
+
+
+def enable_share_internet(iface, cfg):
+    """
+    Opt-in fallback (--share-internet): activates NetworkManager's built-in
+    `ipv4.method=shared` profile for non-auto-eth devices (e.g. a router or phone).
+    Prompts before tearing down an active auto-eth connection.
+    """
+    if not has_carrier(iface):
+        print(f"auto-eth: {iface} has no cable carrier; aborting.")
+        return 1
+
+    active = get_active_con_on(iface)
+    if active in (DHCP_CON, LL_CON):
+        ans = input(
+            f"Active connection '{active}' found on {iface}. "
+            f"Replace it with '{SHARE_CON}'? The connection will drop temporarily. [y/N]: "
+        ).strip().lower()
+        if ans not in ("y", "yes"):
+            print("auto-eth: cancelled.")
+            return 0
+        print(f"auto-eth: tearing down '{active}' and auto-eth overrides...")
+        cleanup_all(iface, cfg["peer_port"])
+        run(["nmcli", "con", "down", active])
+
+    ensure_firewall(iface, cfg["peer_port"])
+    ensure_profile(SHARE_CON, iface, [
+        "ipv4.method", "shared",
+        "ipv6.method", "link-local",
+        "connection.autoconnect", "no",
+    ])
+
+    print(f"auto-eth: activating '{SHARE_CON}' on {iface}...")
+    if not bring_up(SHARE_CON):
+        print(f"auto-eth: failed to activate '{SHARE_CON}'.", file=sys.stderr)
+        return 1
+
+    ip = wait_for_ip(iface, timeout=8.0)
+    print(f"auto-eth: '{SHARE_CON}' active with IP {ip or 'NONE'}.")
+    return 0
+
+
 def configure_iface(iface, cfg):
     if not _configuring.acquire(blocking=False):
         return 0
@@ -398,7 +451,7 @@ def configure_iface(iface, cfg):
 
         ensure_firewall(iface, cfg["peer_port"])
 
-        # Keep autoconnect OFF on managed profiles so NM doesn't fight our state machine
+        # Only create profiles if missing; avoids spamming NM events on every plug-in
         ensure_profile(DHCP_CON, iface, [
             "ipv4.method", "auto",
             "ipv4.dhcp-timeout", str(cfg["dhcp_timeout_sec"]),
@@ -410,11 +463,6 @@ def configure_iface(iface, cfg):
             "ipv4.method", "link-local",
             "ipv6.method", "link-local",
             "ipv4.may-fail", "no",
-            "connection.autoconnect", "no",
-        ])
-        ensure_profile(SHARE_CON, iface, [
-            "ipv4.method", "shared",
-            "ipv6.method", "link-local",
             "connection.autoconnect", "no",
         ])
 
@@ -686,6 +734,7 @@ def main():
     parser.add_argument("--iface", help="Ethernet interface name (auto-detected if omitted)")
     parser.add_argument("--watch", action="store_true", help="Run as a daemon watching `nmcli dev monitor`")
     parser.add_argument("--cleanup", action="store_true", help="Revert all auto-eth changes and clean up firewall rules")
+    parser.add_argument("--share-internet", action="store_true", help="Manually share internet via NM 'shared' mode (fallback for non-auto-eth peers)")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -703,6 +752,9 @@ def main():
     if not iface:
         print("auto-eth: no ethernet interface found.")
         return 1
+
+    if args.share_internet:
+        return enable_share_internet(iface, cfg)
 
     return configure_iface(iface, cfg)
 
